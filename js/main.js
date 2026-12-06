@@ -433,6 +433,84 @@ function isCjkText(text) {
     return /[\u3040-\u30ff\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]/.test(String(text || ''));
 }
 
+// 提示词输入框的最小可见行数（占位符默认值与内置模板可能写得更小）
+const PROMPT_MIN_ROWS = { prompt: 8, negative_prompt: 6 };
+
+/**
+ * 统一提示词字段的行数，保证不小于 PROMPT_MIN_ROWS
+ * @param {string} fieldName
+ * @param {number} rows 占位符配置 / 模板绑定 / 已保存模板给的行数
+ * @returns {number}
+ */
+function resolvePromptFieldRows(fieldName, rows) {
+    const minRows = PROMPT_MIN_ROWS[fieldName];
+    const value = Number(rows);
+    if (!minRows) return Number.isFinite(value) && value > 0 ? value : 3;
+    if (!Number.isFinite(value) || value <= 0) return minRows;
+    return Math.max(value, minRows);
+}
+
+/**
+ * 联想菜单的固定定位参数（position:fixed，不受参数区 overflow 裁剪）
+ * 下拉方向按上下可用空间决定，高度按可用空间收缩
+ * @param {{
+ *   anchorRect: {top:number, bottom:number, left:number, width:number},
+ *   viewportRect: {top:number, left:number, width:number, height:number},
+ *   gap?: number, desiredMaxHeight?: number, minPreferredBelow?: number, minWidth?: number, margin?: number
+ * }} input
+ * @returns {{placement:'top'|'bottom', anchorY:number, left:number, width:number, maxHeight:number}|null}
+ */
+function computeAcMenuLayout(input) {
+    const cfg = input || {};
+    const anchor = cfg.anchorRect || {};
+    const viewport = cfg.viewportRect || {};
+    const gap = Number.isFinite(cfg.gap) ? cfg.gap : 8;
+    const desired = Number.isFinite(cfg.desiredMaxHeight) ? cfg.desiredMaxHeight : 360;
+    // 下方能放下这么多（≈ 6 条候选）就朝下；否则才比较上下空间决定翻转
+    const minPreferredBelow = Number.isFinite(cfg.minPreferredBelow) ? cfg.minPreferredBelow : 220;
+    const minWidth = Number.isFinite(cfg.minWidth) ? cfg.minWidth : 280;
+    const margin = Number.isFinite(cfg.margin) ? cfg.margin : 8;
+
+    const vpTop = Number(viewport.top) || 0;
+    const vpLeft = Number(viewport.left) || 0;
+    const vpWidth = Number(viewport.width) || 0;
+    const vpHeight = Number(viewport.height) || 0;
+    if (!(vpWidth > 0) || !(vpHeight > 0)) return null;
+
+    const anchorTop = Number(anchor.top) || 0;
+    const anchorBottom = Number.isFinite(anchor.bottom) ? Number(anchor.bottom) : anchorTop;
+
+    const spaceBelow = vpTop + vpHeight - anchorBottom - gap;
+    const spaceAbove = anchorTop - vpTop - gap;
+
+    // 下方够用就朝下；下方实在不够时，只有上方更大才翻转
+    const placement = (spaceBelow >= Math.min(desired, minPreferredBelow) || spaceAbove <= spaceBelow)
+        ? 'bottom'
+        : 'top';
+    const available = placement === 'top' ? spaceAbove : spaceBelow;
+    if (!(available > 0)) return null;
+
+    const usableWidth = vpWidth - margin * 2;
+    if (!(usableWidth > 0)) return null;
+
+    const maxHeight = Math.min(desired, available);
+    const width = Math.min(Math.max(Number(anchor.width) || 0, minWidth), usableWidth);
+    const anchorLeft = Number.isFinite(anchor.left) ? Number(anchor.left) : vpLeft;
+    const left = Math.min(
+        Math.max(anchorLeft, vpLeft + margin),
+        vpLeft + vpWidth - width - margin
+    );
+
+    return {
+        placement,
+        // 朝下用锚点底部、朝上用锚点顶部（配合 translateY(-100%) 贴边，不按最大高度预留空隙）
+        anchorY: placement === 'top' ? anchorTop - gap : anchorBottom + gap,
+        left,
+        width,
+        maxHeight
+    };
+}
+
 /**
  * PromptTextareaComponent
  * - Tag autocomplete for danbooru tags (positive & negative prompt)
@@ -505,7 +583,7 @@ const PromptTextareaComponent = {
 
             <div v-if="tagStats.count > 0" class="rp-ac-hint mt-1">{{ tagStats.count }} 个标签 · {{ tagStats.chars }} 字符</div>
 
-            <div v-if="menuOpen" class="rp-ac-menu position-absolute start-0 top-100 mt-1 w-100" ref="menuPanel">
+            <div v-if="menuOpen" class="rp-ac-menu" :style="menuStyle" ref="menuPanel" role="listbox">
                 <div v-if="menuLoading" class="px-3 py-2 rp-ac-hint">{{ menuZhMode ? '加载中文词库中...' : '加载词库中...' }}</div>
                 <div v-else-if="menuError" class="px-3 py-2 text-danger small">{{ menuError }}</div>
                 <div v-else-if="menuItems.length === 0" class="px-3 py-2 rp-ac-hint">{{ menuZhMode ? '中文词库无匹配，可改用英文关键词' : '无匹配' }}</div>
@@ -516,6 +594,8 @@ const PromptTextareaComponent = {
                     type="button"
                     class="list-group-item list-group-item-action rp-ac-item d-flex justify-content-between align-items-center"
                     :class="{ active: idx === activeIndex }"
+                    role="option"
+                    :aria-selected="idx === activeIndex ? 'true' : 'false'"
                     @mousedown.prevent="onItemMouseDown(idx)"
                 >
                     <span class="d-flex flex-column min-w-0">
@@ -548,8 +628,34 @@ const PromptTextareaComponent = {
             searchSeq: 0,
             menuZhMode: false,
             existingTagKeys: [],
-            blurTimer: null
+            blurTimer: null,
+            menuStyle: { visibility: 'hidden' },
+            positionRaf: null
         };
+    },
+    mounted() {
+        this.handleViewportChange = () => this.scheduleMenuPosition();
+        this.handleDocumentScroll = (e) => this.onDocumentScroll(e);
+        window.addEventListener('resize', this.handleViewportChange);
+        // 捕获阶段：参数区外层的滚动容器也能触发重定位
+        window.addEventListener('scroll', this.handleDocumentScroll, true);
+        if (window.visualViewport && window.visualViewport.addEventListener) {
+            window.visualViewport.addEventListener('resize', this.handleViewportChange);
+            window.visualViewport.addEventListener('scroll', this.handleViewportChange);
+        }
+    },
+    beforeUnmount() {
+        window.removeEventListener('resize', this.handleViewportChange);
+        window.removeEventListener('scroll', this.handleDocumentScroll, true);
+        if (window.visualViewport && window.visualViewport.removeEventListener) {
+            window.visualViewport.removeEventListener('resize', this.handleViewportChange);
+            window.visualViewport.removeEventListener('scroll', this.handleViewportChange);
+        }
+        this.cancelMenuPosition();
+        if (this.blurTimer) {
+            clearTimeout(this.blurTimer);
+            this.blurTimer = null;
+        }
     },
     methods: {
         formatCount(count) {
@@ -701,6 +807,8 @@ const PromptTextareaComponent = {
         },
 
         closeMenu() {
+            // 递增序号，让在途查询/迟到的 blur 回调失效
+            this.searchSeq += 1;
             this.menuOpen = false;
             this.menuLoading = false;
             this.menuError = '';
@@ -708,6 +816,95 @@ const PromptTextareaComponent = {
             this.activeIndex = 0;
             this.menuZhMode = false;
             this.menuToken = null;
+            this.menuStyle = { visibility: 'hidden' };
+            this.cancelMenuPosition();
+        },
+
+        // 视口矩形：移动端软键盘弹出后 visualViewport 会缩小，用它才能算出真实可用空间
+        getViewportRect() {
+            const vv = window.visualViewport;
+            if (vv && vv.width > 0 && vv.height > 0) {
+                return {
+                    top: Number(vv.offsetTop) || 0,
+                    left: Number(vv.offsetLeft) || 0,
+                    width: vv.width,
+                    height: vv.height
+                };
+            }
+            return {
+                top: 0,
+                left: 0,
+                width: window.innerWidth || 0,
+                height: window.innerHeight || 0
+            };
+        },
+
+        // 按输入框位置算菜单坐标（固定定位，不受参数区 overflow 裁剪）
+        updateMenuPosition() {
+            if (!this.menuOpen) return;
+
+            const el = this.$refs.ta;
+            if (!el || typeof el.getBoundingClientRect !== 'function') {
+                this.menuStyle = { visibility: 'hidden' };
+                return;
+            }
+
+            const rect = el.getBoundingClientRect();
+            const viewport = this.getViewportRect();
+            if (!rect || !rect.width || !(viewport.width > 0)) {
+                this.menuStyle = { visibility: 'hidden' };
+                return;
+            }
+
+            const layout = computeAcMenuLayout({
+                anchorRect: {
+                    top: rect.top,
+                    bottom: rect.bottom,
+                    left: rect.left,
+                    width: rect.width
+                },
+                viewportRect: viewport
+            });
+
+            if (!layout) {
+                // 上下都放不下一行：不展示，也不堆键盘焦点
+                this.closeMenu();
+                return;
+            }
+
+            this.menuStyle = {
+                visibility: 'visible',
+                left: `${Math.round(layout.left)}px`,
+                top: `${Math.round(layout.anchorY)}px`,
+                width: `${Math.round(layout.width)}px`,
+                maxHeight: `${Math.round(layout.maxHeight)}px`,
+                transform: layout.placement === 'top' ? 'translateY(-100%)' : 'none'
+            };
+        },
+
+        scheduleMenuPosition() {
+            if (!this.menuOpen) return;
+            if (this.positionRaf) return;
+            if (typeof window.requestAnimationFrame !== 'function') return;
+            this.positionRaf = window.requestAnimationFrame(() => {
+                this.positionRaf = null;
+                this.updateMenuPosition();
+            });
+        },
+
+        cancelMenuPosition() {
+            if (!this.positionRaf) return;
+            if (typeof window.cancelAnimationFrame === 'function') {
+                window.cancelAnimationFrame(this.positionRaf);
+            }
+            this.positionRaf = null;
+        },
+
+        onDocumentScroll(event) {
+            // 忽略菜单自身滚动
+            const panel = this.$refs.menuPanel;
+            if (panel && event && event.target && panel.contains(event.target)) return;
+            this.scheduleMenuPosition();
         },
 
         scrollActiveItemIntoView() {
@@ -719,9 +916,16 @@ const PromptTextareaComponent = {
                 if (!panel || !panel.querySelector) return;
 
                 const item = panel.querySelector(`[data-ac-idx="${this.activeIndex}"]`);
-                if (!item || !item.scrollIntoView) return;
+                if (!item) return;
 
-                item.scrollIntoView({ block: 'nearest' });
+                // 只调菜单自身滚动：用 scrollIntoView 会带动整页滚动，进而触发重新定位
+                const itemTop = item.offsetTop;
+                const itemBottom = itemTop + item.offsetHeight;
+                if (itemTop < panel.scrollTop) {
+                    panel.scrollTop = itemTop;
+                } else if (itemBottom > panel.scrollTop + panel.clientHeight) {
+                    panel.scrollTop = itemBottom - panel.clientHeight;
+                }
             });
         },
 
@@ -750,6 +954,7 @@ const PromptTextareaComponent = {
             this.menuLoading = true;
             this.menuError = '';
             this.menuZhMode = isZhQuery;
+            this.$nextTick(() => this.scheduleMenuPosition());
 
             try {
                 if (!window.TagIndex || !window.TagIndex.ensureLoaded) {
@@ -779,10 +984,12 @@ const PromptTextareaComponent = {
                 this.activeIndex = 0;
                 this.menuLoading = false;
                 this.scrollActiveItemIntoView();
+                this.scheduleMenuPosition();
             } catch (e) {
                 if (seq !== this.searchSeq) return;
                 this.menuLoading = false;
                 this.menuError = (e && e.message) ? e.message : String(e);
+                this.scheduleMenuPosition();
             }
         },
 
@@ -1877,9 +2084,10 @@ const app = Vue.createApp({
         },
 
         promptPlaceholders() {
-            return this.placeholders.filter(p =>
-                p.name === 'prompt' || p.name === 'negative_prompt'
-            );
+            return this.placeholders
+                .filter(p => p.name === 'prompt' || p.name === 'negative_prompt')
+                // 模板绑定 / 已保存模板给的行数可能偏小，统一抬到最小行数
+                .map(p => Object.assign({}, p, { rows: resolvePromptFieldRows(p.name, p.rows) }));
         },
 
         samplingPlaceholders() {

@@ -1347,8 +1347,10 @@ input[type="range"].rp-range::-moz-range-thumb {
 }
 
 /* Prompt tag autocomplete */
+/* 固定定位：脱离参数区 .rp-param-section 的 overflow 裁剪，坐标由 computeAcMenuLayout 计算 */
 .rp-ac-menu {
-    z-index: 1200;
+    position: fixed;
+    z-index: 1150;
     max-height: 280px;
     overflow: auto;
     background-color: var(--rp-bg-elevated);

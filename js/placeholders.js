@@ -32,13 +32,13 @@ const PlaceholderEngine = {
       type: 'textarea',
       label: '正向提示词',
       default: 'masterpiece, best quality',
-      rows: 4
+      rows: 8
     },
     negative_prompt: {
       type: 'textarea',
       label: '负面提示词',
       default: 'worst quality, low quality, bad anatomy',
-      rows: 3
+      rows: 6
     },
 
     // 采样参数
