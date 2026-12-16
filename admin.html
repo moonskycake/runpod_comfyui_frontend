@@ -5,6 +5,7 @@
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <meta name="robots" content="noindex, nofollow">
   <title>资源管理后台 · 统一库</title>
+  <script src="./js/theme.js"></script>
   <link rel="icon" href="./favicon.ico">
   <link rel="stylesheet" href="./bootstrap/bootstrap.min.css">
   <link rel="stylesheet" href="./css/style.css">
@@ -19,6 +20,7 @@
         <span class="ca-subtitle">统一库 · 私有管理</span>
       </div>
       <div class="ca-header-actions">
+        <theme-toggle></theme-toggle>
         <span class="ca-session" v-if="isReady && sessionLabel">{{ sessionLabel }}</span>
         <button class="btn btn-outline-light btn-sm" type="button" v-if="isReady" @click="doLogout">退出登录</button>
       </div>

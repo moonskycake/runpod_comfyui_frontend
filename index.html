@@ -5,16 +5,17 @@
     <meta charset="UTF-8">
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
     <title>RunPod ComfyUI</title>
+    <script src="./js/theme.js"></script>
     <link rel="stylesheet" href="./bootstrap/bootstrap.min.css">
-    <link rel="stylesheet" href="./css/style.css?v=20261206.2">
-    <link rel="stylesheet" href="./css/prompt-assistant.css?v=1">
+    <link rel="stylesheet" href="./css/style.css?v=20261216">
+    <link rel="stylesheet" href="./css/prompt-assistant.css?v=2">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.0/font/bootstrap-icons.css">
 </head>
 
 <body>
     <div class="container" id="app">
         <!-- 顶部导航 -->
-        <nav class="navbar navbar-expand-lg navbar-dark rp-navbar">
+        <nav class="navbar navbar-expand-lg rp-navbar">
             <div class="container-fluid">
                 <a class="navbar-brand rp-brand" href="#" @click.prevent="switchMainView('generate')">
                     <span class="rp-brand-mark"><i class="bi bi-stars"></i></span>
@@ -47,6 +48,7 @@
                         <i class="bi bi-shield-lock" aria-hidden="true"></i>
                         <span class="rp-nav-btn-text">管理<span class="rp-admin-link-label-suffix">控制台</span></span>
                     </a>
+                    <theme-toggle></theme-toggle>
                     <button class="btn btn-outline-light btn-sm" @click="openSettings" aria-label="设置" title="设置">
                         <i class="bi bi-gear" aria-hidden="true"></i> <span class="rp-nav-btn-text">设置</span>
                     </button>
@@ -237,92 +239,73 @@
             <div v-show="mainView === 'generate'" class="rp-gen-layout" ref="genLayout" :style="genLayoutStyle">
             <div class="rp-gen-main">
             <!-- 未配置引导 -->
-            <div v-if="!isConfigured" class="rp-onboarding" role="alert">
-                <div class="rp-onboarding-icon"><i class="bi bi-rocket-takeoff"></i></div>
-                <div class="rp-onboarding-body">
-                    <div class="rp-onboarding-title">开始使用 RunPod ComfyUI</div>
-                    <div class="rp-onboarding-text">配置 Endpoint 与 API Key 后即可生成图片。</div>
-                    <ol class="rp-onboarding-steps">
-                        <li>点击右上角 <i class="bi bi-gear"></i> 设置</li>
-                        <li>填写 Endpoint ID 与 API Key</li>
-                        <li>保存并测试连接</li>
-                    </ol>
-                    <button class="btn btn-primary btn-sm mt-2" @click="openSettings">
-                        <i class="bi bi-gear"></i> 立即配置
-                    </button>
+            <div v-if="!isConfigured" class="rp-onboarding" role="status">
+                <i class="bi bi-plug" aria-hidden="true"></i>
+                <div>
+                    <div class="rp-onboarding-title">连接 RunPod</div>
+                    <div class="rp-onboarding-text">填写 Endpoint ID 和 API Key，保存并测试连接后即可生成。</div>
                 </div>
+                <button class="btn btn-outline-primary btn-sm" @click="openSettings">去配置</button>
             </div>
 
             <!-- 模板选择区 -->
-            <section class="mb-4" id="template-section">
+            <section class="mb-3" id="template-section">
                 <div class="card">
-                    <div class="card-header">
-                        <h5 class="mb-0 text-light">
-                            <i class="bi bi-journal-bookmark"></i> 模板
-                        </h5>
+                    <div class="card-header d-flex align-items-center justify-content-between flex-wrap gap-2">
+                        <h5 class="mb-0 text-light"><i class="bi bi-journal-bookmark"></i> 模板</h5>
+                        <div class="d-flex gap-2 flex-wrap">
+                            <button class="btn btn-outline-primary btn-sm" @click="saveAsTemplate"
+                                    :disabled="!canSaveTemplate">
+                                <i class="bi bi-save"></i> 保存<span class="rp-template-label">为模板</span>
+                            </button>
+                            <details class="rp-more-actions">
+                                <summary class="btn btn-outline-secondary btn-sm" role="button">
+                                    <i class="bi bi-three-dots"></i> 更多<span class="rp-template-label">操作</span>
+                                </summary>
+                                <div class="rp-more-actions-menu">
+                                    <button class="btn btn-outline-secondary btn-sm" @click="updateTemplate"
+                                            :disabled="!canUpdateTemplate">
+                                        <i class="bi bi-arrow-repeat"></i> 更新模板
+                                    </button>
+                                    <button class="btn btn-outline-danger btn-sm" @click="deleteTemplate"
+                                            :disabled="!canDeleteTemplate">
+                                        <i class="bi bi-trash"></i> 删除
+                                    </button>
+                                    <button class="btn btn-outline-secondary btn-sm" @click="exportTemplate"
+                                            :disabled="!selectedTemplate">
+                                        <i class="bi bi-download"></i> 导出
+                                    </button>
+                                    <button class="btn btn-outline-secondary btn-sm" @click="importTemplateDialog">
+                                        <i class="bi bi-upload"></i> 导入
+                                    </button>
+                                </div>
+                            </details>
+                        </div>
                     </div>
                     <div class="card-body">
-                        <div class="row g-3">
-                            <!-- 模板下拉 -->
-                            <div class="col-md-6">
-                                <label class="form-label text-light">选择模板</label>
-                                <select class="form-select"
-                                        v-model="selectedTemplateId"
-                                        :disabled="isParamsLocked">
-                                    <option value="">-- 自定义 Workflow --</option>
-                                    <optgroup label="内置模板" v-if="visibleBuiltinTemplates.length > 0">
-                                        <option v-for="t in visibleBuiltinTemplates" :key="t.id" :value="t.id">
-                                            {{ t.name }}
-                                        </option>
-                                    </optgroup>
-                                    <optgroup label="统一库模板" v-if="catalogTemplateItems.length > 0">
-                                        <option v-for="t in catalogTemplateItems" :key="t.id" :value="t.id">
-                                            {{ t.name }}
-                                        </option>
-                                    </optgroup>
-                                    <optgroup label="我的模板" v-if="userTemplates.length > 0">
-                                        <option v-for="t in userTemplates" :key="t.id" :value="t.id">
-                                            {{ t.name }}
-                                        </option>
-                                    </optgroup>
-                                </select>
-                            </div>
-
-                            <!-- 模板操作按钮 -->
-                            <div class="col-md-6 d-flex align-items-end">
-                                <div class="d-flex gap-2 flex-wrap">
-                                    <button class="btn btn-outline-primary btn-sm" @click="saveAsTemplate"
-                                            :disabled="!canSaveTemplate">
-                                        <i class="bi bi-save"></i> 保存为模板
-                                    </button>
-                                    <details class="rp-more-actions">
-                                        <summary class="btn btn-outline-secondary btn-sm" role="button">
-                                            <i class="bi bi-three-dots"></i> 更多操作
-                                        </summary>
-                                        <div class="rp-more-actions-menu">
-                                            <button class="btn btn-outline-secondary btn-sm" @click="updateTemplate"
-                                                    :disabled="!canUpdateTemplate">
-                                                <i class="bi bi-arrow-repeat"></i> 更新模板
-                                            </button>
-                                            <button class="btn btn-outline-danger btn-sm" @click="deleteTemplate"
-                                                    :disabled="!canDeleteTemplate">
-                                                <i class="bi bi-trash"></i> 删除
-                                            </button>
-                                            <button class="btn btn-outline-secondary btn-sm" @click="exportTemplate"
-                                                    :disabled="!selectedTemplate">
-                                                <i class="bi bi-download"></i> 导出
-                                            </button>
-                                            <button class="btn btn-outline-secondary btn-sm" @click="importTemplateDialog">
-                                                <i class="bi bi-upload"></i> 导入
-                                            </button>
-                                        </div>
-                                    </details>
-                                </div>
-                            </div>
-                        </div>
+                        <select class="form-select" aria-label="选择模板"
+                                v-model="selectedTemplateId"
+                                :disabled="isParamsLocked">
+                            <option value="">-- 自定义 Workflow --</option>
+                            <optgroup label="内置模板" v-if="visibleBuiltinTemplates.length > 0">
+                                <option v-for="t in visibleBuiltinTemplates" :key="t.id" :value="t.id">
+                                    {{ t.name }}
+                                </option>
+                            </optgroup>
+                            <optgroup label="统一库模板" v-if="catalogTemplateItems.length > 0">
+                                <option v-for="t in catalogTemplateItems" :key="t.id" :value="t.id">
+                                    {{ t.name }}
+                                </option>
+                            </optgroup>
+                            <optgroup label="我的模板" v-if="userTemplates.length > 0">
+                                <option v-for="t in userTemplates" :key="t.id" :value="t.id">
+                                    {{ t.name }}
+                                </option>
+                            </optgroup>
+                        </select>
 
                         <!-- 模板描述 -->
-                        <div v-if="selectedTemplate && selectedTemplate.description" class="mt-3">
+                        <div v-if="selectedTemplate && selectedTemplate.description" class="mt-2 small text-break">
                             <p class="text-muted mb-0">
                                 <i class="bi bi-info-circle"></i> {{ selectedTemplate.description }}
                             </p>
@@ -353,7 +336,7 @@
                                     <span class="text-light fw-semibold">提示词</span>
                                 </button>
                                 <div class="d-flex align-items-center gap-2 rp-prompt-actions">
-                                    <button type="button" class="btn btn-primary btn-sm rp-assistant-open"
+                                    <button type="button" class="btn btn-outline-primary btn-sm rp-assistant-open"
                                             aria-haspopup="dialog" @click.stop="openPromptAssistant"
                                             :disabled="isParamsLocked || (!hasPromptField('prompt') && !hasPromptField('negative_prompt'))">
                                         <i class="bi bi-stars" aria-hidden="true"></i> 提示词助手
@@ -378,7 +361,7 @@
                                 <div v-if="showPromptRefs" class="mb-3 p-3 border rounded">
                                     <div class="d-flex justify-content-between align-items-center mb-2">
                                         <div class="rp-ac-hint"><i class="bi bi-link-45deg"></i> 参考站点（新窗口打开）</div>
-                                        <button type="button" class="btn-close btn-close-white" style="font-size: .6rem;" @click="togglePromptRefs" aria-label="收起"></button>
+                                        <button type="button" class="btn-close" style="font-size: .6rem;" @click="togglePromptRefs" aria-label="收起"></button>
                                     </div>
                                     <div class="rp-ref-list">
                                         <a v-for="site in promptRefSites" :key="site.url"
@@ -1015,7 +998,7 @@
                                     </div>
                                     <div v-if="!hasResultsSection" class="rp-results-empty">
                                         <i class="bi bi-image" aria-hidden="true"></i>
-                                        <div>还没有生成结果</div>
+                                        <div class="fw-semibold text-light">还没有生成结果</div>
                                         <div class="small mt-1">生成后可在这里查看主图、参数与历史记录</div>
                                     </div>
                                     <template v-else>
@@ -1427,7 +1410,7 @@
                         <h5 class="modal-title text-light">
                             <i class="bi bi-gear"></i> 设置
                         </h5>
-                        <button type="button" class="btn-close btn-close-white" @click="closeSettings"></button>
+                        <button type="button" class="btn-close" @click="closeSettings" aria-label="关闭"></button>
                     </div>
                     <div class="modal-body">
                         <!-- Endpoint ID -->
@@ -1645,7 +1628,7 @@
                         <h5 class="modal-title text-light">
                             <i class="bi bi-save"></i> 保存模板
                         </h5>
-                        <button type="button" class="btn-close btn-close-white" @click="showSaveTemplate = false"></button>
+                        <button type="button" class="btn-close" @click="showSaveTemplate = false" aria-label="关闭"></button>
                     </div>
                     <div class="modal-body">
                         <div class="mb-3">
@@ -1681,7 +1664,7 @@
                         <h5 class="modal-title text-light">
                             <i class="bi bi-upload"></i> 导入模板
                         </h5>
-                        <button type="button" class="btn-close btn-close-white" @click="showImportTemplate = false"></button>
+                        <button type="button" class="btn-close" @click="showImportTemplate = false" aria-label="关闭"></button>
                     </div>
                     <div class="modal-body">
                         <input type="file" ref="importFile" @change="handleImportFile" accept=".json" class="d-none">
@@ -1726,7 +1709,7 @@
                         <h5 class="modal-title text-light">
                             <i class="bi bi-bookmark-star"></i> 预设与片段
                         </h5>
-                        <button type="button" class="btn-close btn-close-white" @click="closePromptPresets" aria-label="关闭预设与片段"></button>
+                        <button type="button" class="btn-close" @click="closePromptPresets" aria-label="关闭预设与片段"></button>
                     </div>
                     <div class="modal-body">
                         <ul class="nav rp-tabs mb-3">
@@ -1934,7 +1917,7 @@
                         <h5 class="modal-title text-light text-break">
                             <i class="bi bi-card-text"></i> {{ promptPreview.name }}
                         </h5>
-                        <button type="button" class="btn-close btn-close-white" @click="closePromptPreview" aria-label="关闭全文预览"></button>
+                        <button type="button" class="btn-close" @click="closePromptPreview" aria-label="关闭全文预览"></button>
                     </div>
                     <div class="modal-body">
                         <div class="d-flex flex-wrap gap-2 align-items-center mb-2 small text-muted">
@@ -1998,7 +1981,7 @@
         <div v-if="showPromptPreview" class="modal-backdrop fade show" style="z-index: 1085;"></div>
 
         <!-- 资源预览图片：临时全图查看 -->
-        <div v-if="showLibraryImagePreview" data-overlay="libraryImage" class="rp-library-image-modal" role="dialog" aria-modal="true"
+        <div v-if="showLibraryImagePreview" data-overlay="libraryImage" class="rp-library-image-modal" data-bs-theme="dark" role="dialog" aria-modal="true"
              :aria-label="libraryImagePreview.name" @click.self="closeLibraryImagePreview">
             <div class="rp-library-image-dialog">
                 <div class="rp-library-image-header">
@@ -2015,7 +1998,7 @@
 
         <!-- 图片预览模态框 -->
         <div data-overlay="image" class="modal fade" :class="{ show: showImageModal }" :style="{ display: showImageModal ? 'block' : 'none', zIndex: 1055 }">
-            <div class="modal-dialog modal-fullscreen">
+            <div class="modal-dialog modal-fullscreen" data-bs-theme="dark">
                 <div class="modal-content">
                     <div class="modal-body d-flex align-items-center justify-content-center p-0 position-relative"
                          @touchstart="onPreviewTouchStart" @touchmove="onPreviewTouchMove" @touchend="onPreviewTouchEnd"
@@ -2130,7 +2113,7 @@
                 <div class="modal-content">
                     <div class="modal-header">
                         <h5 class="modal-title text-light"><i class="bi bi-sliders"></i> 加入参数</h5>
-                        <button type="button" class="btn-close btn-close-white" @click="cancelExposeWorkflowInput"></button>
+                        <button type="button" class="btn-close" @click="cancelExposeWorkflowInput" aria-label="关闭"></button>
                     </div>
                     <div class="modal-body">
                         <div class="small text-muted mb-3">节点 {{ pendingExposeInput.nodeId }} 的 {{ pendingExposeInput.inputName }} 将替换为占位符。</div>
@@ -2188,7 +2171,7 @@
                 <div class="modal-content" data-overlay-autofocus tabindex="-1">
                     <div class="modal-header">
                         <h5 class="modal-title text-light"><i class="bi bi-arrow-up-circle"></i> 应用历史参数</h5>
-                        <button type="button" class="btn-close btn-close-white" @click="resolveParamsApply(false)" aria-label="取消"></button>
+                        <button type="button" class="btn-close" @click="resolveParamsApply(false)" aria-label="取消"></button>
                     </div>
                     <div class="modal-body">
                         <ul class="rp-apply-summary small text-light mb-3">

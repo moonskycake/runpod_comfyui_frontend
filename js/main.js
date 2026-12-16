@@ -1181,6 +1181,7 @@ const PromptTextareaComponent = {
 };
 
 const app = Vue.createApp({
+    components: { ThemeToggle: window.ThemeToggle },
     data() {
         const initialSettings = getInitialSettingsState();
 

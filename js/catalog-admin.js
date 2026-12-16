@@ -676,6 +676,7 @@
   if (!global || !global.document || !global.Vue) return;
 
   global.Vue.createApp({
+    components: { ThemeToggle: global.ThemeToggle },
     data: function () {
       return {
         kinds: KINDS,

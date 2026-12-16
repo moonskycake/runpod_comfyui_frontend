@@ -264,5 +264,35 @@ test('结束分栏拖动清理全局监听与拖动样式', () => {
   assert.strictEqual(classes.size, 0);
 });
 
+test('日夜主题先于样式加载，首次跟随系统，手动切换后优先使用保存值', () => {
+  const root = path.join(__dirname, '..');
+  for (const file of ['index.html', 'admin.html']) {
+    const html = fs.readFileSync(path.join(root, file), 'utf8');
+    const script = html.indexOf('./js/theme.js');
+    assert(script >= 0 && script < html.indexOf('rel="stylesheet"'));
+    assert(html.includes('<theme-toggle>'));
+  }
+  const source = fs.readFileSync(path.join(root, 'js/theme.js'), 'utf8');
+  let saved = 'invalid';
+  const storage = { getItem: () => saved, setItem: (key, value) => { saved = value; } };
+  function load(light) {
+    const documentElement = { dataset: {} };
+    const window = { matchMedia: () => ({ matches: light }) };
+    vm.runInNewContext(source, { window, document: { documentElement }, localStorage: storage });
+    const toggle = window.ThemeToggle;
+    return { data: documentElement.dataset, click: toggle.methods.toggle.bind(toggle.data()) };
+  }
+  const first = load(true);
+  assert.strictEqual(first.data.bsTheme, 'light');
+  first.click();
+  assert.strictEqual(first.data.bsTheme, 'dark');
+  assert.strictEqual(load(true).data.bsTheme, 'dark');
+  storage.getItem = storage.setItem = () => { throw new Error('blocked'); };
+  const blocked = load(false);
+  assert.strictEqual(blocked.data.bsTheme, 'dark');
+  blocked.click();
+  assert.strictEqual(blocked.data.bsTheme, 'light');
+});
+
 console.log(`\n${passed}/${passed + failed} passed`);
 if (failed) process.exitCode = 1;
