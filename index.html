@@ -7,6 +7,7 @@
     <title>RunPod ComfyUI</title>
     <link rel="stylesheet" href="./bootstrap/bootstrap.min.css">
     <link rel="stylesheet" href="./css/style.css?v=20261206.2">
+    <link rel="stylesheet" href="./css/prompt-assistant.css?v=1">
     <link rel="stylesheet" href="https://cdn.jsdelivr.net/npm/bootstrap-icons@1.10.0/font/bootstrap-icons.css">
 </head>
 
@@ -352,6 +353,11 @@
                                     <span class="text-light fw-semibold">提示词</span>
                                 </button>
                                 <div class="d-flex align-items-center gap-2 rp-prompt-actions">
+                                    <button type="button" class="btn btn-primary btn-sm rp-assistant-open"
+                                            aria-haspopup="dialog" @click.stop="openPromptAssistant"
+                                            :disabled="isParamsLocked || (!hasPromptField('prompt') && !hasPromptField('negative_prompt'))">
+                                        <i class="bi bi-stars" aria-hidden="true"></i> 提示词助手
+                                    </button>
                                     <button class="btn btn-outline-secondary btn-sm" @click.stop="togglePromptRefs"
                                             title="标签参考站点" aria-label="标签参考站点">
                                         <i class="bi bi-link-45deg" aria-hidden="true"></i> 参考
@@ -1706,6 +1712,12 @@
         <!-- 导入模板遮罩 -->
         <div v-if="showImportTemplate" class="modal-backdrop fade show" style="z-index: 1069;"></div>
 
+        <prompt-assistant v-if="promptAssistant" ref="promptAssistant" :session="promptAssistant"
+                          :presets="promptBlockPresets" :snippets="promptSnippetPresets"
+                          :options="promptInsertOptions" :locked="isParamsLocked"
+                          @close="closePromptAssistant" @apply="applyPromptAssistant"
+                          @copy="copyText($event, '提示词')" @save="saveAssistantItem"></prompt-assistant>
+
         <!-- 提示词预设模态框 -->
         <div data-overlay="promptPresets" class="modal fade" :class="{ show: showPromptPresets }" :style="{ display: showPromptPresets ? 'block' : 'none', zIndex: 1060 }">
             <div class="modal-dialog modal-dialog-centered modal-lg">
@@ -2232,6 +2244,113 @@
         </div>
     </div>
 
+    <template id="prompt-assistant-template">
+        <div class="pa-backdrop" @click.self="$emit('close')">
+            <section class="pa-dialog" :class="{ 'pa-full': fullscreen, 'pa-editing': mobileEditor }"
+                     data-overlay="promptAssistant" role="dialog" aria-modal="true" aria-labelledby="pa-title">
+                <header class="pa-top">
+                    <h5 id="pa-title"><i class="bi bi-stars" aria-hidden="true"></i> 提示词助手</h5>
+                    <div class="rp-segmented" role="group" aria-label="提示词目标">
+                        <button v-for="(_, key) in draft" :key="key" class="rp-segment"
+                                :aria-pressed="field === key" @click="field = key">{{ fields[key] }}</button>
+                    </div>
+                    <button class="pa-max btn btn-sm btn-outline-secondary ms-auto" @click="fullscreen = !fullscreen">
+                        {{ fullscreen ? '还原' : '最大化' }}
+                    </button>
+                    <button class="btn-close" aria-label="关闭提示词助手" @click="$emit('close')"></button>
+                </header>
+                <div class="pa-workspace">
+                    <div class="pa-library">
+                        <div class="rp-segmented" role="group" aria-label="选择词库">
+                            <button v-for="(label, key) in tabs" :key="key" class="rp-segment"
+                                    :aria-pressed="tab === key" @click="switchTab(key)">{{ label }}</button>
+                        </div>
+                        <div class="pa-search">
+                            <input type="search" class="form-control form-control-sm" v-model="query"
+                                   data-overlay-autofocus aria-label="搜索词库" placeholder="搜索中文或英文">
+                            <label v-if="tab === 'tags'"><input type="checkbox" v-model="expanded"> 成人分类</label>
+                            <label v-if="tab === 'characters'"><input type="checkbox" v-model="includeTraits"> 附带外观</label>
+                        </div>
+                        <div class="pa-browse" :class="{ 'pa-categories': tab === 'tags' && !query.trim() }">
+                            <template v-if="tab === 'tags' && !query.trim()">
+                                <div class="pa-groups" role="group" aria-label="标签分类">
+                                    <button v-for="category in groups" :key="category.id" class="pa-group"
+                                            :aria-pressed="group === category.id" @click="group = category.id">
+                                        {{ category.name }}
+                                    </button>
+                                </div>
+                                <select v-model="group" class="pa-group-select form-select form-select-sm" aria-label="标签分类">
+                                    <option v-for="category in groups" :key="category.id" :value="category.id">{{ category.name }}</option>
+                                </select>
+                            </template>
+                            <div ref="results" class="pa-list">
+                                <p class="pa-hint" v-if="tab === 'local'">从本地预设取当前方向的内容，或添加自定义片段。</p>
+                                <p class="pa-hint" v-if="tab === 'tags'">点击添加或移除，Shift + 点击加权至 1.2。</p>
+                                <p class="pa-hint" v-if="!items.length">没有匹配的条目</p>
+                                <button v-if="!items.length && query.trim()" class="btn btn-sm btn-outline-light"
+                                        @click="addQuery">按原文添加搜索词</button>
+                                <div class="pa-cards">
+                                    <button v-for="(item, i) in items.slice(0, limit)" :key="tab + i"
+                                            class="pa-item" :title="item.value || item.tag || item.en || item.desc"
+                                            :aria-pressed="item.en ? selectedKeys.has(tagKey(item.en)) : null"
+                                            @click="pick(item, $event.shiftKey)">
+                                        <span>{{ item.zh || item.name || item.en }}</span>
+                                        <small>{{ item.en || item.game || item.desc }}</small>
+                                    </button>
+                                </div>
+                                <button v-if="limit < items.length" class="btn btn-sm btn-outline-light w-100 mt-2"
+                                        @click="limit += 80">显示更多（剩余 {{ items.length - limit }}）</button>
+                            </div>
+                        </div>
+                    </div>
+                    <div class="pa-editor">
+                        <div class="pa-edit-actions">
+                            <strong>已选 {{ selected.length }}</strong>
+                            <button class="btn btn-sm btn-outline-secondary ms-auto" :disabled="!undo.length" @click="undoEdit">撤销</button>
+                            <button class="btn btn-sm btn-outline-secondary" :disabled="!text" @click="update('')">清空</button>
+                        </div>
+                        <div class="pa-tokens">
+                            <p class="pa-hint" v-if="!selected.length">从词库选词，或直接在下方粘贴提示词。</p>
+                            <div class="pa-token" v-for="token in selected" :key="token.start">
+                                <span>{{ token.name }}</span>
+                                <button :aria-label="'降低权重 ' + token.name" @click="adjust(token, -0.1)">−</button>
+                                <small>{{ token.weight }}</small>
+                                <button :aria-label="'增加权重 ' + token.name" @click="adjust(token, 0.1)">+</button>
+                                <button :aria-label="'移除 ' + token.name" @click="remove(token)">×</button>
+                            </div>
+                        </div>
+                        <div class="pa-edit-actions">
+                            <label for="pa-text">{{ fields[field] }}{{ editing ? '提示词' : '片段' }}</label>
+                            <button class="btn btn-sm btn-outline-secondary ms-auto" :disabled="!text" @click="$emit('copy', text)">复制</button>
+                            <button class="btn btn-sm btn-outline-secondary" :aria-expanded="showSave" @click="showSave = !showSave">存到本地</button>
+                        </div>
+                        <textarea id="pa-text" class="form-control font-monospace" rows="4" spellcheck="false"
+                                  :value="text" @input="update($event.target.value, true)"
+                                  :placeholder="editing ? '直接编辑或粘贴，自动解析标签' : '只填写要新增的片段'"></textarea>
+                        <form v-if="showSave" class="pa-save" @submit.prevent="save">
+                            <select v-if="editing" v-model="saveKind" class="form-select form-select-sm" aria-label="保存类型">
+                                <option value="snippet">当前片段</option><option value="preset">正负预设</option>
+                            </select>
+                            <input class="form-control form-control-sm" v-model.trim="saveName" required placeholder="名称" aria-label="本地名称">
+                            <button class="btn btn-primary btn-sm" :disabled="!saveName || !text.trim()">保存</button>
+                        </form>
+                    </div>
+                </div>
+                <footer class="pa-footer">
+                    <select v-model="mode" class="form-select form-select-sm" aria-label="写回方式">
+                        <option value="edit">编辑原文</option><option value="append">追加片段</option><option value="insert">光标插入</option>
+                    </select>
+                    <span class="pa-hint">{{ editing ? '同步正负向，应用后可撤销' : '仅写入' + fields[field] + '，没有光标时追加' }}</span>
+                    <button class="btn btn-outline-light btn-sm ms-auto" @click="randomize">随机组合</button>
+                    <button class="pa-mobile btn btn-outline-light btn-sm" @click="mobileEditor = !mobileEditor">
+                        {{ mobileEditor ? '选词' : '已选 ' + selected.length }}
+                    </button>
+                    <button class="btn btn-primary btn-sm" :disabled="!canApply" @click="apply">{{ applyLabel }}</button>
+                </footer>
+            </section>
+        </div>
+    </template>
+
     <!-- 脚本引用 -->
     <script src="./vue/vue.global.prod.js"></script>
     <script src="./js/axios.min.js"></script>
@@ -2248,7 +2367,10 @@
     <script src="./js/tag-index.js?v=20261206.1"></script>
     <script src="./js/history-store.js?v=20261206.1"></script>
     <script src="./bootstrap/bootstrap.bundle.min.js" crossorigin="anonymous"></script>
-    <script src="./js/main.js?v=20261206.2"></script>
+    <script src="./js/prompt-library.js?v=1"></script>
+    <script src="./js/prompt-tokens.js?v=1"></script>
+    <script src="./js/prompt-assistant.js?v=1"></script>
+    <script src="./js/main.js?v=20261206.3"></script>
 </body>
 
 </html>

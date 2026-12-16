@@ -1273,6 +1273,7 @@ const app = Vue.createApp({
             },
 
             // ========== 提示词预设 ==========
+            promptAssistant: null,
             showPromptPresets: false,
             promptPresetTab: 'blocks', // 'blocks' | 'snippets'
             promptPresetMessage: '',
@@ -3253,13 +3254,102 @@ const app = Vue.createApp({
             this.promptSnippetPresets.sort((a, b) => (b.updatedAt || b.createdAt || 0) - (a.updatedAt || a.createdAt || 0));
         },
 
-        persistPromptPresets() {
+        persistPromptPresets(kind = 'all') {
             try {
-                localStorage.setItem('runpod_prompt_block_presets_v1', JSON.stringify(this.promptBlockPresets || []));
-                localStorage.setItem('runpod_prompt_snippet_presets_v1', JSON.stringify(this.promptSnippetPresets || []));
+                if (kind !== 'snippet') {
+                    localStorage.setItem('runpod_prompt_block_presets_v1', JSON.stringify(this.promptBlockPresets || []));
+                }
+                if (kind !== 'preset') {
+                    localStorage.setItem('runpod_prompt_snippet_presets_v1', JSON.stringify(this.promptSnippetPresets || []));
+                }
+                return true;
             } catch (e) {
                 this.setPromptPresetMessage('保存失败：存储空间不足或浏览器限制', 'danger');
+                return false;
             }
+        },
+
+        openPromptAssistant() {
+            if (this.isParamsLocked) return this.showUiToast(PROMPT_LOCKED_MESSAGE, 'warning');
+            if (!window.PromptAssistant || !window.PromptLibrary || !window.PromptTokens) {
+                this.showUiToast('提示词助手未加载，请刷新页面后重试', 'warning');
+                return;
+            }
+            const field = this.resolveDefaultInsertField();
+            if (!field) return;
+            const original = {};
+            for (const key of ['prompt', 'negative_prompt']) {
+                if (this.hasPromptField(key)) original[key] = String(this.placeholderValues[key] || '');
+            }
+            this.promptAssistant = { field, original, context: this.capturePromptApplyContext() };
+        },
+
+        async closePromptAssistant() {
+            const assistant = this.$refs.promptAssistant;
+            if (assistant && assistant.dirty && !await this.askConfirm('放弃未应用的提示词修改？', {
+                title: '关闭提示词助手', confirmText: '放弃修改', cancelText: '继续编辑'
+            })) return;
+            this.promptAssistant = null;
+        },
+
+        async applyPromptAssistant({ mode, field, values, fragment }) {
+            const session = this.promptAssistant;
+            if (!session) return;
+            const assistant = this.$refs.promptAssistant;
+            const discard = mode === 'edit' ? !!fragment.trim() : assistant?.changed;
+            if (discard && !await this.askConfirm(mode === 'edit'
+                ? '只应用原文修改，放弃尚未插入的片段？'
+                : '只插入片段，放弃编辑原文时的修改？', {
+                title: '还有另一份草稿', confirmText: '只应用当前内容', cancelText: '继续编辑'
+            })) return;
+            if (session !== this.promptAssistant || !this.isPromptApplyContextCurrent(session.context, '写回')) return;
+            const fields = Object.keys(session.original);
+            if (!fields.includes(field)) return;
+            if (fields.some(key => String(this.placeholderValues[key] || '') !== session.original[key])) {
+                this.showUiToast('原提示词已变化，请复制草稿后重新打开助手', 'warning');
+                return;
+            }
+            let applied = false;
+            if (mode === 'edit' && fields.every(key => typeof values?.[key] === 'string')) {
+                applied = this.applyPromptPresetContent({
+                    positive: values.prompt, negative: values.negative_prompt,
+                    label: '提示词助手', field
+                });
+            } else if (['insert', 'append'].includes(mode) && typeof fragment === 'string') {
+                applied = this.insertSnippetText(fragment, field, '提示词助手', mode === 'append');
+            }
+            if (applied) {
+                // 写回后的焦点归目标输入框，取消时才归还打开助手的按钮。
+                if (this._overlayTriggers) delete this._overlayTriggers.promptAssistant;
+                this.promptAssistant = null;
+            }
+        },
+
+        saveAssistantItem({ name, kind, values, field, text }) {
+            const isBlock = kind === 'preset';
+            const list = isBlock ? this.promptBlockPresets : this.promptSnippetPresets;
+            name = String(name || '').trim();
+            if (!name || !this.promptAssistant) return;
+            if (list.some(item => item.name === name)) {
+                this.showUiToast('本地已有同名条目，请换个名称或在预设与片段中更新', 'warning');
+                return;
+            }
+            if (list.length >= (isBlock ? 60 : 120)) {
+                this.showUiToast('本地条目已满，请先在预设与片段中整理', 'warning');
+                return;
+            }
+            const now = Date.now();
+            const content = isBlock
+                ? { prompt: values.prompt || '', negative_prompt: values.negative_prompt || '' }
+                : { text, target: field === 'negative_prompt' ? 'negative' : 'positive' };
+            list.unshift({ id: generateLocalId(isBlock ? 'pb' : 'ps'), name, source: 'local',
+                ...content, createdAt: now, updatedAt: now });
+            if (!this.persistPromptPresets(isBlock ? 'preset' : 'snippet')) {
+                list.shift();
+                this.showUiToast('保存失败，请检查本地存储空间', 'warning');
+                return;
+            }
+            this.showUiToast(isBlock ? '已保存到本地预设' : '已保存到本地片段', 'success');
         },
 
         openPromptPresets() {
@@ -3975,7 +4065,8 @@ const app = Vue.createApp({
                 prompt: hasPositive ? String(values.prompt || '') : undefined,
                 negative_prompt: hasNegative ? String(values.negative_prompt || '') : undefined,
                 label: String((content && content.label) || '预设'),
-                field: hasPositive ? 'prompt' : 'negative_prompt'
+                field: hasNegative && content?.field === 'negative_prompt'
+                    ? 'negative_prompt' : (hasPositive ? 'prompt' : 'negative_prompt')
             };
             if (hasPositive) next.prompt = String(content && content.positive || '');
             if (hasNegative) next.negative_prompt = String(content && content.negative || '');
@@ -4076,7 +4167,7 @@ const app = Vue.createApp({
             });
         },
 
-        insertSnippetText(text, targetField, label) {
+        insertSnippetText(text, targetField, label, append = false) {
             const snippet = String(text || '').trim();
             if (!snippet) return false;
             if (this.isParamsLocked) {
@@ -4087,7 +4178,7 @@ const app = Vue.createApp({
             const requested = explicit
                 ? (targetField === 'negative_prompt' ? 'negative_prompt' : 'prompt')
                 : '';
-            const record = this.resolveSnippetField(explicit ? requested : null);
+            const record = append ? null : this.resolveSnippetField(explicit ? requested : null);
             let field = explicit ? requested : (record ? record.field : this.resolveDefaultInsertField());
             if (!field || !this.hasPromptField(field)) {
                 const what = explicit ? this.promptFieldLabel(requested) : '提示词';
@@ -6436,6 +6527,7 @@ const app = Vue.createApp({
             return [
                 { key: 'favorites', open: !!this.showFavoritesPanel, close: () => this.closeFavoritesPanel() },
                 { key: 'image', open: !!this.showImageModal, close: () => this.closeImageModal() },
+                { key: 'promptAssistant', open: !!this.promptAssistant, close: () => this.closePromptAssistant() },
                 { key: 'promptPresets', open: !!this.showPromptPresets, close: () => this.closePromptPresets() },
                 { key: 'saveTemplate', open: !!this.showSaveTemplate, close: () => { this.showSaveTemplate = false; } },
                 { key: 'importTemplate', open: !!this.showImportTemplate, close: () => { this.showImportTemplate = false; } },
@@ -7935,4 +8027,5 @@ const app = Vue.createApp({
 
 app.component('image-upload', ImageUploadComponent);
 app.component('prompt-textarea', PromptTextareaComponent);
+if (window.PromptAssistant) app.component('prompt-assistant', window.PromptAssistant);
 app.mount('#app');

@@ -146,6 +146,88 @@ async function drain(ctx, maxTicks) {
 }
 
 async function run() {
+  await test('助手词库只含数据，默认隐藏扩展分类，标签增删保留未知语法', () => {
+    const { sandbox } = loadApp(createStorage());
+    const data = fs.readFileSync(path.join(ROOT, 'js', 'prompt-library.js'), 'utf8');
+    const lib = JSON.parse(data.split('window.PromptLibrary = ')[1].trim().replace(/;$/, ''));
+    assert.deepStrictEqual([lib.categories.length, lib.categories.flatMap(c => c.tags).length,
+      lib.characters.length, lib.presets.length], [32, 2467, 507, 26]);
+    sandbox.PromptLibrary = lib;
+    sandbox.PromptTokens = require('../js/prompt-tokens.js');
+    vm.runInContext(fs.readFileSync(path.join(ROOT, 'js', 'prompt-assistant.js'), 'utf8'), sandbox);
+    const assistant = sandbox.PromptAssistant;
+    const raw = '<lora:name:0.8>, (artist:1.3), {raw, [group]}';
+    const state = { session: { field: 'prompt', original: { prompt: raw } }, options: {} };
+    Object.assign(state, assistant.data.call(state), assistant.methods);
+    for (const [name, get] of Object.entries(assistant.computed)) {
+      Object.defineProperty(state, name, { get });
+    }
+    assert.strictEqual(state.groups.length, 19);
+    state.query = '水彩';
+    state.pick(state.items[0]);
+    assert.strictEqual(state.text, raw + ', watercolor');
+    state.pick(state.items[0]);
+    assert.strictEqual(state.text, raw);
+    state.undoEdit();
+    assert.strictEqual(state.text, raw + ', watercolor');
+    assert.strictEqual(state.session.original.prompt, raw);
+  });
+
+  await test('助手整段写回和撤销同时处理正负向，片段区分追加与光标插入', async () => {
+    const { ctx, sandbox } = loadApp(createStorage());
+    sandbox.PromptAssistant = sandbox.PromptTokens = sandbox.PromptLibrary = {};
+    ctx.placeholderValues = { prompt: 'A, B', negative_prompt: 'N', seed: 42 };
+    for (const [mode, result] of [['edit', 'C'], ['append', 'A, B, C'], ['insert', 'A, C, B']]) {
+      setCaret(ctx, 'prompt', 3, 3);
+      ctx.openPromptAssistant();
+      await ctx.applyPromptAssistant({ mode, field: 'prompt', fragment: mode === 'edit' ? '' : 'C',
+        values: { prompt: 'C', negative_prompt: 'D' } });
+      assert.strictEqual(ctx.promptAssistant, null);
+      assert.strictEqual(ctx.placeholderValues.prompt, result);
+      assert.strictEqual(ctx.placeholderValues.negative_prompt, mode === 'edit' ? 'D' : 'N');
+      ctx.undoPromptApply();
+      assert.deepStrictEqual({ ...ctx.placeholderValues }, { prompt: 'A, B', negative_prompt: 'N', seed: 42 });
+    }
+  });
+
+  await test('助手拒绝覆盖变化的原文和模板，取消跨模式应用时保留草稿', async () => {
+    const { ctx, sandbox } = loadApp(createStorage());
+    sandbox.PromptAssistant = sandbox.PromptTokens = sandbox.PromptLibrary = {};
+    ctx.placeholderValues = { prompt: 'old' };
+    ctx.openPromptAssistant();
+    const edit = { field: 'prompt', mode: 'edit', fragment: '', values: { prompt: 'draft' } };
+    ctx.placeholderValues.prompt = 'changed';
+    await ctx.applyPromptAssistant(edit);
+    assert.strictEqual(ctx.placeholderValues.prompt, 'changed');
+    ctx.placeholderValues.prompt = 'old';
+    ctx.askConfirm = async () => false;
+    await ctx.applyPromptAssistant({ ...edit, fragment: 'unsaved' });
+    assert.strictEqual(ctx.placeholderValues.prompt, 'old');
+    ctx.selectedTemplateId = 'other';
+    await ctx.applyPromptAssistant(edit);
+    assert.strictEqual(ctx.placeholderValues.prompt, 'old');
+    assert.ok(ctx.promptAssistant);
+  });
+
+  await test('助手只写入对应的本地库，重名和存储失败不覆盖已有数据', () => {
+    const storage = createStorage();
+    const { ctx, options, sandbox } = loadApp(storage);
+    sandbox.PromptAssistant = sandbox.PromptTokens = sandbox.PromptLibrary = {};
+    ctx.persistPromptPresets = options.methods.persistPromptPresets.bind(ctx);
+    ctx.setPromptPresetMessage = () => {};
+    ctx.placeholderValues = { prompt: 'old' };
+    ctx.openPromptAssistant();
+    const item = { kind: 'snippet', name: 'test', text: 'one', field: 'prompt' };
+    ctx.saveAssistantItem(item);
+    ctx.saveAssistantItem({ ...item, text: 'two' });
+    assert.deepStrictEqual(Object.keys(storage.dump()), ['runpod_prompt_snippet_presets_v1']);
+    assert.strictEqual(ctx.promptSnippetPresets[0].text, 'one');
+    storage.setItem = () => { throw new Error('quota'); };
+    ctx.saveAssistantItem({ ...item, name: 'other' });
+    assert.strictEqual(ctx.promptSnippetPresets.length, 1);
+    assert.strictEqual(ctx.promptSnippetPresets[0].name, 'test');
+  });
+
   // ===== 1. 复现并锁定字段优先级 bug =====
   await test('明确“插入正向”只改正向，不受最后焦点在负向影响', () => {
     const { ctx } = loadApp(createStorage());
