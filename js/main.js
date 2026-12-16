@@ -3,6 +3,8 @@ const WORKFLOW_EDITOR_LOAD_ERROR = 'Workflow 编辑器脚本未加载，请刷�
 // 统一库正文按需加载：同时最多 2 个详情请求，只针对当前可见有限页
 const LIBRARY_DETAIL_CONCURRENCY = 2;
 const LIBRARY_VISIBLE_STEP = 24;
+const LAYOUT_STORAGE_KEY = 'runpod_layout_v1';
+const LAYOUT_MODES = ['auto', 'single', 'split'];
 const PROMPT_LOCKED_MESSAGE = '参数已锁定或模板加载中，暂不能修改提示词';
 
 function createEmptyWorkflowGraph() {
@@ -1363,7 +1365,8 @@ const app = Vue.createApp({
             historyPanelOpen: false,
             historySearch: '',
             historyFilter: 'all', // 'all' | 'running' | 'completed' | 'failed' | 'cancelled'
-            // 桌面左右分栏比例（仅当前会话）
+            layoutMode: 'auto',
+            isSplitLayout: false,
             genSplitRatio: 0.44,
             isSplitDragging: false,
 
@@ -2226,6 +2229,14 @@ const app = Vue.createApp({
 
         // 全局按键（图片预览）
         window.addEventListener('keydown', this.onGlobalKeydown);
+        try {
+            const saved = JSON.parse(localStorage.getItem(LAYOUT_STORAGE_KEY) || '{}');
+            if (LAYOUT_MODES.includes(saved.mode)) this.layoutMode = saved.mode;
+            if (saved.ratio > 0 && saved.ratio < 1 && Number.isFinite(saved.ratio)) {
+                this.genSplitRatio = saved.ratio;
+            }
+        } catch { /* 本地存储不可用时沿用默认布局 */ }
+        this.onSplitViewportResize();
         this._splitViewportHandler = () => this.onSplitViewportResize();
         window.addEventListener('resize', this._splitViewportHandler);
 
@@ -2357,6 +2368,7 @@ const app = Vue.createApp({
         },
 
         mainView(val) {
+            if (val === 'generate') this.$nextTick(() => this.onSplitViewportResize());
             if (val === 'library') {
                 this.loadCatalogIfNeeded();
                 this.ensureLibrarySummaries(this.libraryVisibleItems);
@@ -6844,16 +6856,26 @@ const app = Vue.createApp({
             }
         },
 
-        isNarrowLayout() {
-            if (typeof window === 'undefined' || !window.matchMedia) return false;
-            return !window.matchMedia('(min-width: 1200px)').matches;
+        setLayoutMode(mode) {
+            if (!LAYOUT_MODES.includes(mode)) return;
+            this.layoutMode = mode;
+            this.onSplitViewportResize();
+            this.persistLayout();
+        },
+
+        persistLayout() {
+            try {
+                localStorage.setItem(LAYOUT_STORAGE_KEY, JSON.stringify({
+                    mode: this.layoutMode, ratio: this.genSplitRatio
+                }));
+            } catch { /* 隐私模式下仍允许在当前页面调整布局 */ }
         },
 
         // 提示词标题里的「预设/片段」：切到 prompts，窄屏滚到对应区
         openPromptSidePanel() {
             this.rightPanelTab = 'prompts';
             this.showQuickPromptPanel = true;
-            const narrow = this.isNarrowLayout();
+            const narrow = !this.isSplitLayout;
             this.$nextTick(() => {
                 const el = this.$refs.promptSidePanel;
                 if (narrow && el && el.scrollIntoView) {
@@ -6940,7 +6962,7 @@ const app = Vue.createApp({
             return `${(num / 1000).toFixed(num < 10000 ? 1 : 0)}s`;
         },
 
-        // ========== 桌面左右分栏拖动（仅当前会话） ==========
+        // ========== 工作台布局与分栏拖动 ==========
         getSplitBounds() {
             const el = this.$refs.genLayout;
             const rect = el && el.getBoundingClientRect ? el.getBoundingClientRect() : null;
@@ -6951,20 +6973,24 @@ const app = Vue.createApp({
             const SPLITTER_PX = 12;
             const GAP_PX = 16;
             const minPx = Math.min(MIN_LEFT_PX, Math.max(1, width - 1));
-            const maxPx = Math.max(minPx + 1, width - MIN_RIGHT_PX - SPLITTER_PX - GAP_PX);
-            return { width, minPx, maxPx, minRatio: minPx / width, maxRatio: maxPx / width };
+            const maxPx = Math.max(minPx, width - MIN_RIGHT_PX - SPLITTER_PX - GAP_PX);
+            const minWidth = MIN_LEFT_PX + MIN_RIGHT_PX + SPLITTER_PX + GAP_PX;
+            return { width, minWidth, minPx, maxPx, minRatio: minPx / width, maxRatio: maxPx / width };
         },
 
         // 窗口变化后重新夹紧旧比例，避免左右栏小于最小宽度
         onSplitViewportResize() {
             // 资源库等隐藏视图下容器宽度为 0，不能拿它回退夹紧，否则比例会被改写
             if (this.mainView !== 'generate') return;
-            if (typeof window === 'undefined' || !window.matchMedia) return;
-            if (!window.matchMedia('(min-width: 1200px)').matches) return;
             const el = this.$refs.genLayout;
-            const rect = el && el.getBoundingClientRect ? el.getBoundingClientRect() : null;
-            if (!rect || !rect.width) return;
-            this.setSplitRatio(this.genSplitRatio);
+            if (!el || !el.getBoundingClientRect().width) return;
+            const { width, minWidth } = this.getSplitBounds();
+            // 宽屏默认双栏，紧凑屏仅在横向且能容纳两栏时自动分栏。
+            const preferSplit = this.layoutMode === 'split' || (this.layoutMode === 'auto'
+                && (width >= 960 || window.matchMedia?.('(orientation: landscape)').matches));
+            this.isSplitLayout = preferSplit && width >= minWidth;
+            if (this.isSplitLayout) this.setSplitRatio(this.genSplitRatio);
+            else if (this.isSplitDragging) this.endSplitDrag();
         },
 
         setSplitRatio(ratio) {
@@ -7006,6 +7032,7 @@ const app = Vue.createApp({
         },
 
         endSplitDrag() {
+            if (this.isSplitDragging) this.persistLayout();
             this.isSplitDragging = false;
             window.removeEventListener('pointermove', this.onSplitPointerMove);
             window.removeEventListener('pointerup', this.endSplitDrag);
@@ -7028,11 +7055,14 @@ const app = Vue.createApp({
             } else if (event.key === 'Home') {
                 event.preventDefault();
                 this.resetSplitRatio();
+            } else {
+                return;
             }
+            this.persistLayout();
         },
 
         resetSplitRatio() {
-            this.genSplitRatio = 0.44;
+            this.setSplitRatio(0.44);
         },
 
         selectHistoryRecord(id) {

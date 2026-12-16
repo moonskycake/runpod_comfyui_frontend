@@ -365,6 +365,8 @@ pre {
 /* Workflow graph editor */
 .rp-workflow-card {
     overflow: hidden;
+    container-type: inline-size;
+    container-name: rp-workflow;
 }
 
 .rp-workflow-tabs {
@@ -464,6 +466,20 @@ pre {
 @media (max-width: 992px) {
     .rp-workflow-workspace {
         grid-template-columns: minmax(0, 1fr);
+    }
+
+    .rp-workflow-inspector {
+        max-height: none;
+        border-left: 0 !important;
+        border-top: 1px solid rgba(255, 255, 255, 0.14);
+    }
+}
+
+/* 双栏时左栏可能窄于视口断点，按卡片自身宽度收起检查器 */
+@container rp-workflow (max-width: 719.98px) {
+    .rp-workflow-workspace {
+        grid-template-columns: minmax(0, 1fr);
+        min-height: 0;
     }
 
     .rp-workflow-inspector {
@@ -1829,22 +1845,71 @@ input[type="range"].rp-range::-moz-range-thumb {
 .rp-quick-item .btn { flex: 0 0 auto; }
 .rp-action-bar { padding-bottom: calc(0.75rem + env(safe-area-inset-bottom)); }
 
-@media (min-width: 1200px) {
-    .rp-gen-layout {
-        display: grid;
-        grid-template-columns: minmax(340px, var(--rp-left-col, 44%)) 12px minmax(420px, 1fr);
-        column-gap: 0.5rem;
-        align-items: start;
+/* 双栏工作台：由 JS 在生图页且可用宽度足够时加到 main 上 */
+#app:has(> main.rp-workspace-split) {
+    height: 100vh;
+    height: 100dvh;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+body:has(> #app > main.rp-workspace-split) {
+    overflow: hidden;
+}
+#app:has(> main.rp-workspace-split) > .navbar {
+    flex: 0 0 auto;
+}
+main.rp-workspace-split {
+    flex: 1 1 0;
+    min-height: 0;
+    display: flex;
+    flex-direction: column;
+    overflow: hidden;
+}
+main.rp-workspace-split > .rp-gen-layout {
+    flex: 1 1 auto;
+    min-height: 0;
+    display: grid;
+    grid-template-columns: minmax(340px, var(--rp-left-col, 44%)) 12px minmax(420px, 1fr);
+    grid-template-rows: minmax(0, 1fr);
+    column-gap: 0.5rem;
+    align-items: stretch;
+    overflow: hidden;
+}
+.rp-workspace-split .rp-gen-main,
+.rp-workspace-split .rp-gen-side {
+    min-width: 0;
+    min-height: 0;
+    overflow-x: hidden;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+}
+main.rp-workspace-split > .rp-action-bar {
+    position: static;
+    flex: 0 0 auto;
+}
+.rp-workspace-split .rp-action-error {
+    max-height: 5.5rem;
+    overflow-y: auto;
+}
+.rp-workspace-split .rp-show-results { display: none; }
+
+@media (max-height: 540px) and (orientation: landscape) {
+    .rp-navbar { padding-block: 0.25rem; margin-bottom: 0.5rem; }
+    .rp-action-bar {
+        padding-block: 0.35rem calc(0.35rem + env(safe-area-inset-bottom));
     }
-    /* 长内容不再 sticky，避免右栏被卡住 */
+    .rp-generate-actions .rp-generate-btn {
+        padding-block: 0.4rem;
+        font-size: 0.9rem;
+    }
+    .rp-workspace-split .rp-action-error { max-height: 18dvh; }
 }
 
-@media (max-width: 1199.98px) {
-    .rp-gen-side { margin-top: 1rem; }
-}
+main:not(.rp-workspace-split) .rp-gen-side { margin-top: 1rem; }
 
 @media (max-width: 991.98px) {
-    .rp-gen-results:not(.rp-mobile-open) { display: none; }
+    main:not(.rp-workspace-split) .rp-gen-results:not(.rp-mobile-open) { display: none; }
 }
 
 /* 工作台弹性宽度：覆写 Bootstrap .container（导航内 .container-fluid 不受影响） */
@@ -2188,7 +2253,7 @@ input[type="range"].rp-range::-moz-range-thumb {
     min-width: 0;
 }
 
-/* 分栏拖动条（仅 >=1200px 显示） */
+/* 分栏拖动条（仅双栏工作台显示） */
 .rp-gen-splitter {
     display: none;
     align-self: stretch;
@@ -2214,9 +2279,7 @@ input[type="range"].rp-range::-moz-range-thumb {
     box-shadow: 0 0 0 0.15rem rgba(var(--rp-accent-rgb), 0.3);
     border-radius: var(--rp-radius-sm);
 }
-@media (min-width: 1200px) {
-    .rp-gen-splitter { display: flex; }
-}
+.rp-workspace-split .rp-gen-splitter { display: flex; }
 body.rp-split-dragging {
     cursor: col-resize;
     user-select: none;
@@ -2451,7 +2514,7 @@ body.rp-split-dragging {
 /* 手机上结果区收起时的入口（避免空白） */
 .rp-mobile-results-hint { display: none; }
 @media (max-width: 991.98px) {
-    .rp-mobile-results-hint {
+    main:not(.rp-workspace-split) .rp-mobile-results-hint {
         display: block;
         padding: 0.75rem;
         border: 1px dashed var(--rp-border-strong);
@@ -2584,4 +2647,129 @@ body.rp-split-dragging {
     outline: 2px solid var(--rp-accent);
     outline-offset: 4px;
     border-radius: 3px;
+}
+
+/* ===== 阶段一：手机/窄栏控件（导航、提示词、参数面板） ===== */
+@media (max-width: 920px) {
+    .rp-nav-actions .rp-nav-btn-text { display: none; }
+}
+.rp-layout-select {
+    width: auto;
+    flex: 0 0 auto;
+    padding: 0.22rem 1.5rem 0.22rem 0.5rem;
+    font-size: 0.8rem;
+    border-radius: var(--rp-radius-sm);
+}
+
+/* 提示词区：窄屏允许整按钮换行，文字不在按钮内部折断，并为后续助手按钮留出位置。 */
+.rp-prompt-header { flex-wrap: wrap; row-gap: 0.5rem; }
+.rp-prompt-header .rp-section-toggle { flex: 0 0 auto; white-space: nowrap; }
+.rp-prompt-actions { flex-wrap: wrap; justify-content: flex-end; row-gap: 0.35rem; min-width: 0; }
+.rp-prompt-actions .btn { flex: 0 0 auto; white-space: nowrap; }
+.rp-param-section .rp-param-chevron { flex: 0 0 auto; }
+.rp-negative-head .rp-collapse-head { flex: 0 0 auto; white-space: nowrap; }
+.rp-negative-head > .btn { flex: 0 0 auto; }
+.rp-prompt-section .form-label { gap: 0.5rem; }
+.rp-prompt-section .form-label > span:first-child { white-space: nowrap; }
+.rp-prompt-section .form-label > .btn { flex: 0 0 auto; }
+
+/* 按面板内区块宽度排版，不依赖视口。
+   提示词区块含 position: fixed 的 .rp-ac-menu（按视口坐标定位），不能做容器，
+   否则 inline-size 的 layout containment 会改变其包含块。 */
+#template-section,
+.rp-param-section:not(.rp-prompt-section) {
+    container-type: inline-size;
+    container-name: rp-panel;
+}
+
+@container rp-panel (max-width: 560px) {
+    #template-section .row > .col-md-6,
+    #params-panel .rp-param-section .row:not(.rp-size-row) > .col-md-6 {
+        flex: 0 0 100%;
+        width: 100%;
+        max-width: 100%;
+    }
+
+    #params-panel .rp-param-section .rp-size-row {
+        display: grid;
+        grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+        gap: 0.5rem;
+        align-items: end;
+        margin-left: 0;
+        margin-right: 0;
+    }
+
+    #params-panel .rp-param-section .rp-size-row > * {
+        flex: none;
+        width: auto;
+        max-width: none;
+        min-width: 0;
+        padding-left: 0;
+        padding-right: 0;
+    }
+
+    #params-panel .rp-param-section .rp-size-row > .col-md-2 { justify-content: center; }
+
+    #params-panel .rp-param-section .rp-size-header {
+        flex-wrap: wrap;
+        row-gap: 0.5rem;
+    }
+
+    #params-panel .rp-param-section .rp-size-actions {
+        flex: 1 1 auto;
+        justify-content: flex-end;
+        min-width: 0;
+    }
+
+    #params-panel .rp-param-section .rp-size-actions .rp-size-quick {
+        flex: 1 1 8rem;
+        min-width: 0;
+        max-width: 100%;
+    }
+
+    #params-panel .rp-param-section .rp-range-row {
+        flex-direction: column;
+        align-items: stretch;
+        gap: 0.5rem;
+    }
+
+    #params-panel .rp-param-section .rp-number-stepper { width: 100%; }
+    #params-panel .rp-param-section .rp-number-stepper .rp-range-number {
+        flex: 1 1 auto;
+        width: auto;
+        min-width: 0;
+    }
+}
+
+@container rp-panel (max-width: 300px) {
+    #params-panel .rp-param-section .rp-size-row { grid-template-columns: minmax(0, 1fr); }
+    #params-panel .rp-param-section .rp-size-row > .col-md-2 { justify-content: flex-start; }
+}
+
+@media (max-width: 768px) {
+    .rp-navbar .container-fluid {
+        flex-wrap: wrap;
+        row-gap: 0.4rem;
+        column-gap: 0.5rem;
+        padding-left: 0.75rem;
+        padding-right: 0.75rem;
+    }
+    .rp-brand { flex: 0 0 auto; gap: 0.35rem; font-size: 1rem; white-space: nowrap; }
+    .rp-brand-mark { width: 1.5rem; height: 1.5rem; font-size: 0.8rem; }
+    .rp-nav-links { flex-wrap: nowrap; flex: 0 0 auto; }
+    .rp-nav-link { flex: 0 0 auto; padding: 0.22rem 0.5rem; font-size: 0.85rem; white-space: nowrap; }
+    .rp-nav-actions { margin-left: auto; flex-wrap: nowrap; }
+    .rp-nav-actions .btn { padding: 0.28rem 0.45rem; line-height: 1.2; }
+    .rp-nav-actions .rp-layout-select {
+        max-width: 4.6rem;
+        padding: 0.2rem 1.35rem 0.2rem 0.4rem;
+        font-size: 0.78rem;
+    }
+}
+
+@media (max-width: 400px) {
+    .rp-brand { gap: 0.3rem; font-size: 0.92rem; }
+    .rp-brand-mark { width: 1.35rem; height: 1.35rem; }
+    .rp-nav-link { padding: 0.2rem 0.4rem; font-size: 0.8rem; }
+    .rp-nav-actions .rp-layout-select { max-width: 4.2rem; font-size: 0.74rem; }
 }

@@ -23,7 +23,7 @@ function loadWorkspace({ desktop = true } = {}) {
     localStorage: { getItem() { return null; }, setItem() {} },
     navigator: { userAgent: 'node' },
     Settings: {},
-    matchMedia() { return { matches: desktop }; },
+    matchMedia(query) { return { matches: query === '(orientation: landscape)' && desktop }; },
     addEventListener(name, callback) { listeners.set(name, callback); },
     removeEventListener(name, callback) {
       if (listeners.get(name) === callback) listeners.delete(name);
@@ -47,9 +47,10 @@ function loadWorkspace({ desktop = true } = {}) {
   ctx.$nextTick = fn => { if (fn) fn(); };
   ctx.$refs = {
     promptSidePanel: { scrollIntoView() { scrolled.push('prompts'); } },
-    genLayout: { getBoundingClientRect() { return { left: 20, width: 1200 }; } }
+    genLayout: { getBoundingClientRect() { return { left: 20, width: desktop ? 1200 : 366 }; } }
   };
-  return { ctx, listeners, scrolled, classes };
+  ctx.onSplitViewportResize();
+  return { ctx, listeners, scrolled, classes, storage: sandbox.localStorage };
 }
 
 const records = () => [
@@ -170,6 +171,39 @@ test('任务显示覆盖提交中，无耗时不显示为零', () => {
   assert.strictEqual(ctx.formatDurationMs(undefined), '-');
   assert.strictEqual(ctx.formatDurationMs(0), '0ms');
   assert.strictEqual(ctx.formatDurationMs(1500), '1.5s');
+});
+
+test('工作区按容器宽度和横屏状态分栏，手动偏好不会突破最小宽度', () => {
+  const { ctx, storage } = loadWorkspace();
+  let width = 820;
+  ctx.$refs.genLayout.getBoundingClientRect = () => ({ width });
+  const saved = [];
+  storage.setItem = (key, value) => saved.push([key, JSON.parse(value)]);
+  ctx.onSplitViewportResize();
+  assert.strictEqual(ctx.isSplitLayout, true);
+  ctx.setLayoutMode('single');
+  assert.strictEqual(ctx.isSplitLayout, false);
+  assert.strictEqual(saved[0][1].mode, 'single');
+  ctx.setLayoutMode('invalid');
+  assert.strictEqual(ctx.layoutMode, 'single');
+  width = 787;
+  ctx.setLayoutMode('split');
+  assert.strictEqual(ctx.isSplitLayout, false);
+  width = 788;
+  ctx.onSplitViewportResize();
+  assert.strictEqual(ctx.isSplitLayout, true);
+  ctx.resetSplitRatio();
+  assert.strictEqual(ctx.genSplitRatio * width, 340);
+  const portrait = loadWorkspace({ desktop: false }).ctx;
+  portrait.$refs.genLayout.getBoundingClientRect = () => ({ width: 820 });
+  portrait.onSplitViewportResize();
+  assert.strictEqual(portrait.isSplitLayout, false);
+  portrait.$refs.genLayout.getBoundingClientRect = () => ({ width: 960 });
+  portrait.onSplitViewportResize();
+  assert.strictEqual(portrait.isSplitLayout, true);
+  portrait.$refs.genLayout.getBoundingClientRect = () => ({ width: 820 });
+  portrait.setLayoutMode('split');
+  assert.strictEqual(portrait.isSplitLayout, true);
 });
 
 test('隐藏生图页时调整窗口不重写用户分栏比例', () => {
